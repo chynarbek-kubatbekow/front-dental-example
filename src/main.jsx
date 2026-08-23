@@ -146,8 +146,8 @@ function Splash() {
 }
 
 function Login({ onDone, error: outerError }) {
-  const [username, setUsername] = useState("owner"),
-    [password, setPassword] = useState("ChangeMe123!"),
+  const [username, setUsername] = useState(""),
+    [password, setPassword] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(outerError);
   const submit = async (e) => {
@@ -239,9 +239,6 @@ function Login({ onDone, error: outerError }) {
               </>
             )}
           </button>
-          <p className="login-hint">
-            Для локальной демо-базы: owner / ChangeMe123!
-          </p>
         </form>
       </section>
     </main>
@@ -1326,6 +1323,9 @@ function QuickBooking({ refs, appointment, onClose, onSaved }) {
     [client, setClient] = useState(
       appointment?.client || refs.clients[0]?.id || "",
     ),
+    [newClient, setNewClient] = useState(false),
+    [newClientName, setNewClientName] = useState(""),
+    [newClientPhone, setNewClientPhone] = useState(""),
     [slot, setSlot] = useState(null),
     [slots, setSlots] = useState([]),
     [loading, setLoading] = useState(false),
@@ -1349,10 +1349,27 @@ function QuickBooking({ refs, appointment, onClose, onSaved }) {
       .finally(() => setLoading(false));
   }, [employee, service, date]);
   const save = async () => {
-    if (!client || !slot)
-      return setError("Выберите клиента и свободное время.");
+    if ((!client && !newClient) || (newClient && !newClientName.trim()) || !slot)
+      return setError("Укажите клиента и выберите свободное время.");
     try {
       setSaving(true);
+      let appointmentClient = client;
+      if (newClient) {
+        const createdClient = await api("/v1/clients/", {
+          method: "POST",
+          body: JSON.stringify({
+            first_name: newClientName.trim(),
+            last_name: "",
+            phone: newClientPhone.trim(),
+            email: "",
+            notes: "Создан при быстрой записи",
+            tags: [],
+            extra_data: {},
+            is_active: true,
+          }),
+        });
+        appointmentClient = createdClient.id;
+      }
       const selectedService = refs.services.find((x) => x.id === service);
       await api(
         appointment
@@ -1362,7 +1379,7 @@ function QuickBooking({ refs, appointment, onClose, onSaved }) {
         method: "POST",
         body: JSON.stringify({
           title: selectedService?.name || "Запись клиента",
-          client,
+          client: appointmentClient,
           employee,
           service: service || null,
           status:
@@ -1437,16 +1454,37 @@ function QuickBooking({ refs, appointment, onClose, onSaved }) {
               onChange={(e) => setDate(e.target.value)}
             />
           </label>
-          <label>
-            Клиент
-            <select value={client} onChange={(e) => setClient(e.target.value)}>
-              {refs.clients.map((x) => (
-                <option key={x.id} value={x.id}>
-                  {x.first_name} {x.last_name} · {x.phone || "без телефона"}
-                </option>
-              ))}
-            </select>
-          </label>
+          {!newClient ? (
+            <label>
+              Клиент
+              <select value={client} onChange={(e) => setClient(e.target.value)}>
+                {refs.clients.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.first_name} {x.last_name} · {x.phone || "без телефона"}
+                  </option>
+                ))}
+              </select>
+              {!appointment && (
+                <button type="button" className="inline-create" onClick={() => setNewClient(true)}>
+                  + Новый клиент
+                </button>
+              )}
+            </label>
+          ) : (
+            <div className="quick-new-client">
+              <label>
+                Имя нового клиента
+                <input value={newClientName} onChange={(e) => setNewClientName(e.target.value)} placeholder="Например, Анна" />
+              </label>
+              <label>
+                Телефон
+                <input value={newClientPhone} onChange={(e) => setNewClientPhone(e.target.value)} placeholder="+7 700 000 00 00" />
+              </label>
+              <button type="button" className="inline-create" onClick={() => setNewClient(false)}>
+                Выбрать существующего
+              </button>
+            </div>
+          )}
         </div>
         <div className="slot-section">
           <b>Свободное время</b>

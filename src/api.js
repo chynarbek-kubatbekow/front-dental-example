@@ -10,8 +10,9 @@ export const session = {
 
 export async function api(path, options = {}) {
   const headers = { Accept: 'application/json', ...options.headers }
-  if (session.token) headers.Authorization = `Token ${session.token}`
-  if (session.company) headers['X-Company-ID'] = session.company
+  const isLogin = path === '/auth/token/'
+  if (session.token && !isLogin) headers.Authorization = `Token ${session.token}`
+  if (session.company && !isLogin) headers['X-Company-ID'] = session.company
   if (options.body && !(options.body instanceof FormData)) headers['Content-Type'] = 'application/json'
   const response = await fetch(`${BASE}${path}`, { ...options, headers })
   const data = response.status === 204 ? null : await response.json().catch(() => null)
@@ -29,6 +30,7 @@ export const list = async (resource, query = '') => {
 }
 
 export async function login(username, password) {
+  session.clear()
   const data = await api('/auth/token/', { method: 'POST', body: JSON.stringify({ username, password }) })
   session.token = data.token
   return data
