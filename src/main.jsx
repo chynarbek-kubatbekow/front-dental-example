@@ -634,7 +634,7 @@ const configs = {
     form: [
       ["name", "Название", "text", true],
       ["category", "Категория"],
-      ["duration_minutes", "Длительность, мин", "number", true],
+      ["duration_minutes", "Длительность, мин", "number", true, null, 60],
       ["price", "Стоимость", "number", true],
       ["description", "Описание", "textarea"],
     ],
@@ -730,7 +730,11 @@ function CrudPage({ page, config, canManage }) {
         <ErrorState message={error} retry={load} />
       ) : (
         <DataTable
-          columns={page === "clients" && canManage ? [...config.columns, ""] : config.columns}
+          columns={
+            page === "clients" && canManage
+              ? [...config.columns, ""]
+              : config.columns
+          }
           rows={rows}
           cells={(row) => [
             ...config.cells(row),
@@ -739,7 +743,12 @@ function CrudPage({ page, config, canManage }) {
                   <button
                     className="archive-btn"
                     onClick={async () => {
-                      if (!confirm(`Убрать клиента «${config.title(row)}» в архив?`)) return;
+                      if (
+                        !confirm(
+                          `Убрать клиента «${config.title(row)}» в архив?`,
+                        )
+                      )
+                        return;
                       await api(`/v1/clients/${row.id}/`, { method: "DELETE" });
                       load();
                     }}
@@ -839,13 +848,31 @@ function CalendarPage({ me }) {
                   {by(refs?.clients, a.client, "first_name")} ·{" "}
                   {by(refs?.employees, a.employee, "user_detail")?.name ||
                     "Сотрудник"}{" "}
-                  · {by(refs?.services, a.service, "name") || "Без услуги"}
+                  · {by(refs?.services, a.service, "name") || "Без услуги"} ·{" "}
+                  {Math.round(
+                    (new Date(a.ends_at) - new Date(a.starts_at)) / 60000,
+                  )}{" "}
+                  мин
                 </small>
               </div>
               {me.capabilities?.["appointments.manage"] && (
-                <button className="move-btn" onClick={() => setReschedule(a)}>
-                  Перенести
-                </button>
+                <div className="appointment-actions">
+                  <button className="move-btn" onClick={() => setReschedule(a)}>
+                    Перенести
+                  </button>
+                  <button
+                    className="delete-appointment"
+                    onClick={async () => {
+                      if (!confirm(`Удалить запись «${a.title}»?`)) return;
+                      await api(`/v1/appointments/${a.id}/`, {
+                        method: "DELETE",
+                      });
+                      load();
+                    }}
+                  >
+                    Удалить
+                  </button>
+                </div>
               )}
               <Status
                 text={a.cancelled_at ? "Отменена" : "Запланирована"}
@@ -1048,11 +1075,13 @@ function TeamPage({ me }) {
           onClose={() => setModal(false)}
           onSave={async (v) => {
             const { role_id, ...user } = v;
+            const selectedRole =
+              role_id || roles.find((role) => role.code === "employee")?.id;
             await api("/v1/users/", {
               method: "POST",
               body: JSON.stringify({
                 ...user,
-                role_ids: role_id ? [role_id] : [],
+                role_ids: selectedRole ? [selectedRole] : [],
               }),
             });
             setModal(false);
@@ -1212,7 +1241,10 @@ function DataTable({ columns, rows, cells, busy }) {
 
 function EntityModal({ title, fields, onClose, onSave }) {
   const initial = Object.fromEntries(
-    fields.map(([k, , , req, opts]) => [k, opts?.[0]?.[0] || ""]),
+    fields.map(([k, , , req, opts, defaultValue]) => [
+      k,
+      defaultValue ?? opts?.[0]?.[0] ?? "",
+    ]),
   );
   const [values, setValues] = useState(initial),
     [busy, setBusy] = useState(false),
@@ -1319,6 +1351,12 @@ function QuickBooking({ refs, appointment, onClose, onSaved }) {
     [service, setService] = useState(
       appointment?.service || refs.services[0]?.id || "",
     ),
+    [duration, setDuration] = useState(
+      refs.services.find((item) => item.id === appointment?.service)
+        ?.duration_minutes ||
+        refs.services[0]?.duration_minutes ||
+        60,
+    ),
     [date, setDate] = useState(iso),
     [client, setClient] = useState(
       appointment?.client || refs.clients[0]?.id || "",
@@ -1326,6 +1364,7 @@ function QuickBooking({ refs, appointment, onClose, onSaved }) {
     [newClient, setNewClient] = useState(false),
     [newClientName, setNewClientName] = useState(""),
     [newClientPhone, setNewClientPhone] = useState(""),
+    [manualTime, setManualTime] = useState(""),
     [slot, setSlot] = useState(null),
     [slots, setSlots] = useState([]),
     [loading, setLoading] = useState(false),
@@ -1336,7 +1375,7 @@ function QuickBooking({ refs, appointment, onClose, onSaved }) {
     setSlot(null);
     setLoading(true);
     api(
-      `/v1/appointments/available-slots/?employee=${employee}&date=${date}${service ? `&service=${service}` : "&duration=30"}${appointment ? `&exclude=${appointment.id}` : ""}`,
+      `/v1/appointments/available-slots/?employee=${employee}&date=${date}&duration=${duration}&step=60${appointment ? `&exclude=${appointment.id}` : ""}`,
     )
       .then((d) => {
         setSlots(d.slots);
@@ -1347,9 +1386,13 @@ function QuickBooking({ refs, appointment, onClose, onSaved }) {
         setError(e.message);
       })
       .finally(() => setLoading(false));
-  }, [employee, service, date]);
+  }, [employee, duration, date]);
   const save = async () => {
-    if ((!client && !newClient) || (newClient && !newClientName.trim()) || !slot)
+    if (
+      (!client && !newClient) ||
+      (newClient && !newClientName.trim()) ||
+      (!slot && !manualTime)
+    )
       return setError("Укажите клиента и выберите свободное время.");
     try {
       setSaving(true);
@@ -1371,24 +1414,35 @@ function QuickBooking({ refs, appointment, onClose, onSaved }) {
         appointmentClient = createdClient.id;
       }
       const selectedService = refs.services.find((x) => x.id === service);
+      let selectedSlot = slot;
+      if (manualTime) {
+        const startsAt = new Date(`${date}T${manualTime}:00`);
+        selectedSlot = {
+          starts_at: startsAt.toISOString(),
+          ends_at: new Date(
+            startsAt.getTime() + Number(duration) * 60000,
+          ).toISOString(),
+        };
+      }
       await api(
         appointment
           ? `/v1/appointments/${appointment.id}/reschedule/`
           : "/v1/appointments/",
         {
-        method: "POST",
-        body: JSON.stringify({
-          title: selectedService?.name || "Запись клиента",
-          client: appointmentClient,
-          employee,
-          service: service || null,
-          status:
-            refs.statuses.find((x) => x.is_default)?.id || refs.statuses[0]?.id,
-          starts_at: slot.starts_at,
-          ends_at: slot.ends_at,
-          resources: appointment?.resources || [],
-          notes: appointment?.notes || "",
-        }),
+          method: "POST",
+          body: JSON.stringify({
+            title: selectedService?.name || "Запись клиента",
+            client: appointmentClient,
+            employee,
+            service: service || null,
+            status:
+              refs.statuses.find((x) => x.is_default)?.id ||
+              refs.statuses[0]?.id,
+            starts_at: selectedSlot.starts_at,
+            ends_at: selectedSlot.ends_at,
+            resources: appointment?.resources || [],
+            notes: appointment?.notes || "",
+          }),
         },
       );
       onSaved();
@@ -1435,7 +1489,14 @@ function QuickBooking({ refs, appointment, onClose, onSaved }) {
             Услуга
             <select
               value={service}
-              onChange={(e) => setService(e.target.value)}
+              onChange={(e) => {
+                const value = e.target.value;
+                setService(value);
+                setDuration(
+                  refs.services.find((item) => item.id === value)
+                    ?.duration_minutes || 60,
+                );
+              }}
             >
               <option value="">Без услуги · 30 мин</option>
               {refs.services.map((x) => (
@@ -1444,6 +1505,21 @@ function QuickBooking({ refs, appointment, onClose, onSaved }) {
                 </option>
               ))}
             </select>
+          </label>
+          <label>
+            Длительность, минут
+            <input
+              type="number"
+              min="1"
+              max="480"
+              value={duration}
+              onChange={(e) =>
+                setDuration(Math.max(1, Number(e.target.value) || 1))
+              }
+            />
+            <span className="field-help">
+              Можно указать 60, 90 или любое время до минуты
+            </span>
           </label>
           <label>
             Дата
@@ -1457,7 +1533,10 @@ function QuickBooking({ refs, appointment, onClose, onSaved }) {
           {!newClient ? (
             <label>
               Клиент
-              <select value={client} onChange={(e) => setClient(e.target.value)}>
+              <select
+                value={client}
+                onChange={(e) => setClient(e.target.value)}
+              >
                 {refs.clients.map((x) => (
                   <option key={x.id} value={x.id}>
                     {x.first_name} {x.last_name} · {x.phone || "без телефона"}
@@ -1465,7 +1544,11 @@ function QuickBooking({ refs, appointment, onClose, onSaved }) {
                 ))}
               </select>
               {!appointment && (
-                <button type="button" className="inline-create" onClick={() => setNewClient(true)}>
+                <button
+                  type="button"
+                  className="inline-create"
+                  onClick={() => setNewClient(true)}
+                >
                   + Новый клиент
                 </button>
               )}
@@ -1474,20 +1557,32 @@ function QuickBooking({ refs, appointment, onClose, onSaved }) {
             <div className="quick-new-client">
               <label>
                 Имя нового клиента
-                <input value={newClientName} onChange={(e) => setNewClientName(e.target.value)} placeholder="Например, Анна" />
+                <input
+                  value={newClientName}
+                  onChange={(e) => setNewClientName(e.target.value)}
+                  placeholder="Например, Анна"
+                />
               </label>
               <label>
                 Телефон
-                <input value={newClientPhone} onChange={(e) => setNewClientPhone(e.target.value)} placeholder="+7 700 000 00 00" />
+                <input
+                  value={newClientPhone}
+                  onChange={(e) => setNewClientPhone(e.target.value)}
+                  placeholder="+7 700 000 00 00"
+                />
               </label>
-              <button type="button" className="inline-create" onClick={() => setNewClient(false)}>
+              <button
+                type="button"
+                className="inline-create"
+                onClick={() => setNewClient(false)}
+              >
                 Выбрать существующего
               </button>
             </div>
           )}
         </div>
         <div className="slot-section">
-          <b>Свободное время</b>
+          <b>Свободное время · длительность {duration} мин</b>
           {loading ? (
             <div className="slot-loading">
               <span className="spinner small-green" />
@@ -1499,7 +1594,10 @@ function QuickBooking({ refs, appointment, onClose, onSaved }) {
                 <button
                   className={slot?.starts_at === s.starts_at ? "selected" : ""}
                   key={s.starts_at}
-                  onClick={() => setSlot(s)}
+                  onClick={() => {
+                    setSlot(s);
+                    setManualTime("");
+                  }}
                 >
                   {fmtTime(s.starts_at)}
                 </button>
@@ -1510,6 +1608,23 @@ function QuickBooking({ refs, appointment, onClose, onSaved }) {
               На этот день свободных интервалов нет. Выберите другую дату.
             </div>
           )}
+          <div className="manual-time">
+            <label>
+              Точное время вручную
+              <input
+                type="time"
+                step="60"
+                value={manualTime}
+                onChange={(e) => {
+                  setManualTime(e.target.value);
+                  if (e.target.value) setSlot(null);
+                }}
+              />
+            </label>
+            <small>
+              Например, 10:07 или 14:35. Backend проверит график и занятость.
+            </small>
+          </div>
         </div>
         {error && (
           <div className="form-error">
@@ -1521,12 +1636,18 @@ function QuickBooking({ refs, appointment, onClose, onSaved }) {
           <button className="secondary" onClick={onClose}>
             Отмена
           </button>
-          <button className="primary" disabled={!slot || saving} onClick={save}>
+          <button
+            className="primary"
+            disabled={(!slot && !manualTime) || saving}
+            onClick={save}
+          >
             {saving
               ? "Создаём…"
-              : slot
-                ? `Записать на ${fmtTime(slot.starts_at)}`
-                : "Выберите время"}
+              : manualTime
+                ? `Записать на ${manualTime}`
+                : slot
+                  ? `Записать на ${fmtTime(slot.starts_at)}`
+                  : "Выберите время"}
           </button>
         </div>
       </div>
